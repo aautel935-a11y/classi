@@ -116,7 +116,7 @@ C=$(ls -d "$WORK"/check/classi-backup-* 2>/dev/null | tail -1)
 if ! TARGET_URL="$TARGET_URL" sh "$HERE/restore-check.sh" "$C" > "$WORK/restore.log" 2>&1; then
   scrub "$WORK/restore.log"; fail "the restore proof failed: this backup is NOT usable"
 fi
-grep -E '^(PASS|roles the target lacks)' "$WORK/restore.log"
+grep -E '^(PASS|roles the target lacks|parameter grants)' "$WORK/restore.log"
 
 ntab=$(wc -l < "$C/counts.txt"); nrow=$(awk -F'|' '{s+=$2} END {print s+0}' "$C/counts.txt")
 sha=$(cut -d' ' -f1 "$F.sha256"); size=$(wc -c < "$F")

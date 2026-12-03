@@ -28,16 +28,26 @@ else
     # roles.sql (Supabase CLI) alters and grants roles of the hosted project; a role the target does not have (one
     # the hosted platform adds, newer than the local image) is created first as NOLOGIN, by name only (03/12: the
     # staging restore proof stopped at "role ... does not exist")
-    sed -n -E '/^(CREATE ROLE|ALTER ROLE|GRANT) /{ s/ SET .*$//; p; }' "$DIR/roles.sql" | grep -o '"[^"]*"' | tr -d '"' | sort -u > "$TMP/roles.ref"
+    # The CLI skips grants to the platform's reserved roles ("GRANT "x" TO "supabase_..."") but not parameter grants
+    # ("GRANT SET ON PARAMETER "log_min_messages" TO "supabase_realtime_admin"", 03/12): skip those the same way.
+    # Platform settings only, no data; the stored file is unchanged (a filtered copy is applied).
+    RES='anon|authenticated|authenticator|cli_login_[^"]*|dashboard_user|pgbouncer|postgres|service_role|supabase_[^"]*|pgsodium_keyholder|pgsodium_keyiduser|pgsodium_keymaker|pgtle_admin'
+    sed -E "s/^GRANT .* ON PARAMETER .* TO \"($RES)\"( WITH GRANT OPTION)?;\$/-- &/" "$DIR/roles.sql" > "$TMP/roles.sql"
+    n=$(grep -c '^-- GRANT .* ON PARAMETER' "$TMP/roles.sql" || true)
+    [ "$n" = 0 ] || echo "parameter grants to the platform's own roles skipped (as the CLI skips their other grants): $n"
+    sed -n -E '/^ALTER ROLE /{ s/ SET .*$//; p; }; /^(CREATE ROLE|GRANT) /p' "$TMP/roles.sql" | grep -o '"[^"]*"' | tr -d '"' | sort -u > "$TMP/roles.ref"
+    # names of parameters are not roles
+    sed -n -E 's/^GRANT .* ON PARAMETER (("[^"]*"(, )?)+) TO .*/\1/p' "$TMP/roles.sql" | grep -o '"[^"]*"' | tr -d '"' | sort -u > "$TMP/params"
+    comm -23 "$TMP/roles.ref" "$TMP/params" > "$TMP/roles.ref2"; mv "$TMP/roles.ref2" "$TMP/roles.ref"
     psql "$TARGET_URL" -At -v ON_ERROR_STOP=1 -c 'select rolname from pg_roles' | sort -u > "$TMP/roles.have"
-    sed -n -E 's/^CREATE ROLE "([^"]*)".*/\1/p' "$DIR/roles.sql" | sort -u > "$TMP/roles.made"
+    sed -n -E 's/^CREATE ROLE "([^"]*)".*/\1/p' "$TMP/roles.sql" | sort -u > "$TMP/roles.made"
     sort -u "$TMP/roles.have" "$TMP/roles.made" > "$TMP/roles.known"
     comm -23 "$TMP/roles.ref" "$TMP/roles.known" > "$TMP/roles.missing"
     if [ -s "$TMP/roles.missing" ]; then
       echo "roles the target lacks, created NOLOGIN first: $(tr '\n' ' ' < "$TMP/roles.missing")"
       while read -r r; do echo 'create role :"r" nologin;' | psql "$TARGET_URL" -X -q -v ON_ERROR_STOP=1 -v r="$r" >/dev/null; done < "$TMP/roles.missing"
     fi
-    set -- "$@" -f "$DIR/roles.sql"
+    set -- "$@" -f "$TMP/roles.sql"
   fi
   psql "$TARGET_URL" "$@" -f "$DIR/schema.sql" -c 'set session_replication_role = replica' -f "$DIR/data.sql" >/dev/null
 fi

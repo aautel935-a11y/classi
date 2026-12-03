@@ -155,3 +155,10 @@ age -d classi-backup.key.age | TARGET_URL='postgresql://…قاعدة فارغة
 وليس موجودًا في صورة Supabase المحلية التي نستعيد إليها. الإصلاح في `restore-check.sh`: أي دور يذكره `roles.sql` وليس في الهدف
 يُنشأ أولًا `NOLOGIN` ويُطبع اسمه، وصار اسم الدور يظهر في رسالة الخطأ (اسم الدور ليس بيانات). مختبر في `restore_roles_test.sh`.
 **هذا الإصلاح يحتاج تشغيلًا من commit جديد:** «Re-run» يعيد الكود القديم `b482db6`.
+
+**المحاولة 5 (03/12، 17:30 UTC، التشغيل 47160163049):** الاتصال والنسخ (64 جدولًا، 965 صفًا) والتشفير نجحت. توقفت الاستعادة عند
+`roles.sql:13: role supabase_realtime_admin does not exist` (صار اسم الدور ظاهرًا). السطر هو
+`GRANT SET ON PARAMETER "log_min_messages" TO "supabase_realtime_admin";`: صلاحية داخلية من Supabase لخدمة Realtime غير المشغّلة
+في قاعدة الاستعادة. Supabase CLI يتخطى منح أدواره المحجوزة بالصيغة `GRANT "x" TO "supabase_…"` لكنه يفوّت صيغة
+`ON PARAMETER`. الإصلاح في `restore-check.sh`: تُتخطى هذه المنح بالقاعدة نفسها على نسخة مؤقتة (الملف المحفوظ لا يتغير)، ويُطبع
+عددها. أُعيد إنتاج السطر نفسه محليًا بسكربت CLI الحقيقي، ومختبر في `restore_roles_test.sh` (11 فحصًا).
