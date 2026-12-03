@@ -49,6 +49,31 @@ else
     fi
     set -- "$@" -f "$TMP/roles.sql"
   fi
+  # The auth schema is not in schema.sql: the target's own Auth version creates it. A hosted project can run a newer
+  # Auth with columns the target lacks (03/12: classi-staging had 4, e.g. one_time_tokens.link_token_hash; the local
+  # image runs Auth v2.197.0). List them by name (schema names, no data). RESTORE_PROOF=1 (the throwaway target of
+  # staging-backup.sh) adds them as text so every row loads and is counted; any other target stops here.
+  awk '/^COPY "auth"\./ { t = $2; gsub(/"/, "", t); sub(/^auth\./, "", t); s = $0; sub(/^[^(]*\(/, "", s); sub(/\) FROM stdin;$/, "", s);
+       n = split(s, c, ", "); for (i = 1; i <= n; i++) { gsub(/"/, "", c[i]); print t "." c[i] } }' "$DIR/data.sql" | sort -u > "$TMP/auth.need"
+  psql "$TARGET_URL" -At -v ON_ERROR_STOP=1 -c "select table_name || '.' || column_name from information_schema.columns where table_schema = 'auth'" | sort -u > "$TMP/auth.have"
+  comm -23 "$TMP/auth.need" "$TMP/auth.have" > "$TMP/auth.missing"
+  if [ -s "$TMP/auth.missing" ]; then
+    if [ "${RESTORE_PROOF:-}" != 1 ]; then
+      echo "FAIL: the target's Auth is older than the backup's; columns it lacks: $(tr '\n' ' ' < "$TMP/auth.missing")"
+      echo "      restore into a project with the same or a newer Auth version"; exit 1
+    fi
+    echo "auth columns newer than the restore target's Auth, added as text for the proof: $(tr '\n' ' ' < "$TMP/auth.missing")"
+    # auth tables belong to supabase_auth_admin in a Supabase stack: as postgres, else through that role (postgres is
+    # a member in the local stack), else logged in as it (the local stack gives it the database password)
+    OWNER_URL=$(printf '%s' "$TARGET_URL" | sed -E 's#^(postgres(ql)?://)postgres(:|@)#\1supabase_auth_admin\3#')
+    while IFS=. read -r t c; do
+      q='alter table auth.:"t" add column :"c" text;'
+      printf '%s\n' "$q" | psql "$TARGET_URL" -X -q -v ON_ERROR_STOP=1 -v t="$t" -v c="$c" >/dev/null 2>&1 ||
+      printf '%s\n' "set role supabase_auth_admin; $q" | psql "$TARGET_URL" -X -q -v ON_ERROR_STOP=1 -v t="$t" -v c="$c" >/dev/null 2>&1 ||
+      printf '%s\n' "$q" | psql "$OWNER_URL" -X -q -v ON_ERROR_STOP=1 -v t="$t" -v c="$c" >/dev/null 2>&1 ||
+      { echo "FAIL: cannot add auth.$t.$c to the restore target"; exit 1; }
+    done < "$TMP/auth.missing"
+  fi
   psql "$TARGET_URL" "$@" -f "$DIR/schema.sql" -c 'set session_replication_role = replica' -f "$DIR/data.sql" >/dev/null
 fi
 # Count the same tables the backup holds.
