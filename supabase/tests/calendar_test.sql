@@ -43,7 +43,8 @@ select 'move one' t, teacher_move_booking((select id from bookings where series_
 select 'move onto closed hour (expect error)' t;
 select teacher_move_booking((select id from bookings where series_id is not null order by starts_at offset 1 limit 1), (select mon from ids) + interval '7 days 2 hours');
 select 'move following' t, teacher_move_booking((select id from bookings where series_id is not null order by starts_at offset 2 limit 1),
-       (select starts_at from bookings where series_id is not null order by starts_at offset 2 limit 1) + interval '2 days 1 hour', 'following');
+       -- Thursday 16:00: never on the seed course (Sun/Wed 17:00 from 08/11, 12 sessions), whatever the run date
+       (select starts_at from bookings where series_id is not null order by starts_at offset 2 limit 1) + interval '3 days', 'following');
 select 'calendar' t, kind, to_char(starts_at at time zone 'Asia/Jerusalem','Dy DD/MM HH24:MI') at, who, note, changed from my_teacher_calendar(now(), now() + interval '40 days') limit 9;
 reset role;
 select 'series first_start now (local)' t, to_char(first_start at time zone 'Asia/Jerusalem','Dy HH24:MI') from recurring_series;

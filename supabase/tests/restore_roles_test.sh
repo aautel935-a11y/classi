@@ -1,0 +1,73 @@
+#!/bin/sh
+# Tests scripts/db/restore-check.sh with a roles.sql like the Supabase CLI's (role-only dump of a hosted project) that
+# alters and grants a role the restore target does not have (03/12: the classi-staging restore proof stopped at
+# "role ... does not exist"). Local throwaway databases and synthetic rows only.  Usage: sh supabase/tests/restore_roles_test.sh
+set -u
+T="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$T/../.." && pwd)"; RC="$REPO/scripts/db/restore-check.sh"
+SOCK="${PGSOCK:-/var/tmp/pgc}"; PORT="${PGPORT:-54329}"
+case "$SOCK" in
+  /*) url() { echo "postgresql://postgres@/$1?host=$SOCK&port=$PORT"; } ;;
+  *)  url() { echo "postgresql://postgres:${PGPASSWORD:-postgres}@$SOCK:$PORT/$1"; } ;;
+esac
+P="psql -X -h $SOCK -p $PORT -U postgres -q -v ON_ERROR_STOP=1"
+TGT=ct_rr_tgt; R1=ct_rr_platform_role; R2=ct_rr_platform_member
+W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+pass=0; fail=0; ok() { echo "PASS: $1"; pass=$((pass + 1)); }; ko() { echo "FAIL: $1"; fail=$((fail + 1)); }
+cleanup() { $P -c "drop database if exists $TGT" >/dev/null; for r in $R1 $R2; do $P -c "drop role if exists $r" >/dev/null 2>&1; done; }
+fresh() { cleanup; $P -c "create database $TGT" >/dev/null
+  $P -d $TGT -c "create schema auth; create table auth.users (id uuid primary key, phone text)" >/dev/null; }
+mkbackup() { # $1 folder, $2 roles.sql content
+  mkdir -p "$1"; printf '%s\n' "$2" > "$1/roles.sql"
+  cat > "$1/schema.sql" <<'SQL'
+create table public.profiles (id uuid primary key, name text not null);
+SQL
+  cat > "$1/data.sql" <<'SQL'
+COPY auth.users (id, phone) FROM stdin;
+00000000-0000-0000-0000-000000000001	+972500000001
+00000000-0000-0000-0000-000000000002	+972500000002
+\.
+COPY public.profiles (id, name) FROM stdin;
+00000000-0000-0000-0000-000000000001	synthetic-a
+00000000-0000-0000-0000-000000000002	synthetic-b
+\.
+SQL
+  printf 'auth.users|2\npublic.profiles|2\n' > "$1/counts.txt"
+  ( cd "$1" && sha256sum *.sql counts.txt > SHA256SUMS ); }
+
+# 1. roles.sql grants and alters roles the target lacks: they are created NOLOGIN first, the restore passes
+fresh
+mkbackup "$W/b1" "
+SET default_transaction_read_only = off;
+
+SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+
+ALTER ROLE \"$R1\" SET \"statement_timeout\" TO '3s';
+
+GRANT \"$R1\" TO \"$R2\" WITH INHERIT TRUE GRANTED BY \"postgres\";
+
+RESET ALL;"
+if TARGET_URL="$(url $TGT)" sh "$RC" "$W/b1" > "$W/log" 2>&1 && grep -q '^PASS: 2 tables' "$W/log"; then ok "a roles.sql with roles the target lacks: restore PASS"; else ko "missing roles: $(tail -2 "$W/log")"; fi
+grep "created NOLOGIN first:" "$W/log" | grep -q "$R1" && grep "created NOLOGIN first:" "$W/log" | grep -q "$R2" && ! grep "created NOLOGIN first:" "$W/log" | grep -q statement_timeout && ok "the missing roles are named (not the setting name)" || { ko "missing roles not reported"; cat "$W/log"; }
+[ "$($P -At -c "select count(*) from pg_roles where rolname in ('$R1','$R2') and not rolcanlogin")" = 2 ] && ok "they were created NOLOGIN" || ko "roles not created NOLOGIN"
+grep -q -e synthetic -e '+97250' "$W/log" && ko "data in the output" || ok "the output shows no data"
+
+# 2. a roles.sql whose roles all exist (and one it creates itself): nothing is pre-created
+fresh
+mkbackup "$W/b2" "
+CREATE ROLE \"$R1\";
+ALTER ROLE \"$R1\" WITH NOLOGIN;
+ALTER ROLE \"postgres\" SET \"statement_timeout\" TO '8s';
+RESET ALL;"
+if TARGET_URL="$(url $TGT)" sh "$RC" "$W/b2" > "$W/log" 2>&1 && grep -q '^PASS: 2 tables' "$W/log" && ! grep -q 'created NOLOGIN' "$W/log"; then
+  ok "roles that exist or that roles.sql creates: nothing pre-created, restore PASS"; else ko "existing roles: $(cat "$W/log")"; fi
+$P -c "alter role postgres reset statement_timeout" >/dev/null
+
+# 3. a damaged roles.sql still stops the restore (the pre-creation does not hide real errors)
+fresh
+mkbackup "$W/b3" "ALTER ROLE \"$R1\" SET \"no_such_setting_xyz\" TO 'x'; GRANT nonsense;"
+if TARGET_URL="$(url $TGT)" sh "$RC" "$W/b3" > "$W/log" 2>&1; then ko "a broken roles.sql passed"; else ok "a broken roles.sql still fails the restore"; fi
+
+cleanup
+echo "restore roles: $pass passed, $fail failed"
+[ "$fail" = 0 ]

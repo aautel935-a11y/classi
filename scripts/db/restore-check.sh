@@ -24,7 +24,21 @@ if [ "${DATA_ONLY:-}" = 1 ]; then
     -c 'set session_replication_role = replica' -f "$DIR/data.sql" >/dev/null
 else
   set -- --single-transaction -v ON_ERROR_STOP=1 -q
-  [ -f "$DIR/roles.sql" ] && set -- "$@" -f "$DIR/roles.sql"
+  if [ -f "$DIR/roles.sql" ]; then
+    # roles.sql (Supabase CLI) alters and grants roles of the hosted project; a role the target does not have (one
+    # the hosted platform adds, newer than the local image) is created first as NOLOGIN, by name only (03/12: the
+    # staging restore proof stopped at "role ... does not exist")
+    sed -n -E '/^(CREATE ROLE|ALTER ROLE|GRANT) /{ s/ SET .*$//; p; }' "$DIR/roles.sql" | grep -o '"[^"]*"' | tr -d '"' | sort -u > "$TMP/roles.ref"
+    psql "$TARGET_URL" -At -v ON_ERROR_STOP=1 -c 'select rolname from pg_roles' | sort -u > "$TMP/roles.have"
+    sed -n -E 's/^CREATE ROLE "([^"]*)".*/\1/p' "$DIR/roles.sql" | sort -u > "$TMP/roles.made"
+    sort -u "$TMP/roles.have" "$TMP/roles.made" > "$TMP/roles.known"
+    comm -23 "$TMP/roles.ref" "$TMP/roles.known" > "$TMP/roles.missing"
+    if [ -s "$TMP/roles.missing" ]; then
+      echo "roles the target lacks, created NOLOGIN first: $(tr '\n' ' ' < "$TMP/roles.missing")"
+      while read -r r; do echo 'create role :"r" nologin;' | psql "$TARGET_URL" -X -q -v ON_ERROR_STOP=1 -v r="$r" >/dev/null; done < "$TMP/roles.missing"
+    fi
+    set -- "$@" -f "$DIR/roles.sql"
+  fi
   psql "$TARGET_URL" "$@" -f "$DIR/schema.sql" -c 'set session_replication_role = replica' -f "$DIR/data.sql" >/dev/null
 fi
 # Count the same tables the backup holds.

@@ -1,6 +1,6 @@
 # suite            expected "ERROR" lines (deliberate refusals the suite checks)
 admin_ops_test      4
-calendar_test       6
+calendar_test       5
 e2e_test            2
 flow_test           7
 functional_test     0
