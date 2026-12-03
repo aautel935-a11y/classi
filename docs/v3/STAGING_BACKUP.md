@@ -162,3 +162,10 @@ age -d classi-backup.key.age | TARGET_URL='postgresql://…قاعدة فارغة
 في قاعدة الاستعادة. Supabase CLI يتخطى منح أدواره المحجوزة بالصيغة `GRANT "x" TO "supabase_…"` لكنه يفوّت صيغة
 `ON PARAMETER`. الإصلاح في `restore-check.sh`: تُتخطى هذه المنح بالقاعدة نفسها على نسخة مؤقتة (الملف المحفوظ لا يتغير)، ويُطبع
 عددها. أُعيد إنتاج السطر نفسه محليًا بسكربت CLI الحقيقي، ومختبر في `restore_roles_test.sh` (11 فحصًا).
+
+**المحاولة 6 (03/12، 17:54 UTC، التشغيل 47166425580):** الأدوار والمخطط استُعيدا. توقفت البيانات عند
+`data.sql:36: column … of relation … does not exist`. السبب: Auth في Staging أحدث من نسخة الصورة المحلية (Auth v2.197.0 في
+CLI 2.120.0)، وفيه 4 أعمدة ليست في المحلية: `one_time_tokens.link_token_hash`، `saml_providers.dedicated_scope`،
+`custom_oauth_providers.client_auth_method` و`client_assertion_audience`. الجداول وقيم الـ enum كلها موجودة محليًا (مقارنة
+بالأسماء فقط، قراءة فقط). الإصلاح في `restore-check.sh`: في الإثبات فقط (`RESTORE_PROOF=1`، القاعدة المؤقتة) تُضاف هذه الأعمدة
+`text` وتُطبع أسماؤها، فتُحمَّل كل الصفوف وتُعدّ. في استعادة حقيقية يتوقف ويسمّي الأعمدة: استعد إلى مشروع Auth فيه بنفس الإصدار أو أحدث.
