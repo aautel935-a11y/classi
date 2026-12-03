@@ -235,6 +235,7 @@ jobs:
         run: |
           sudo apt-get install -y -qq --no-install-recommends age > /dev/null
           sh supabase/tests/staging_backup_test.sh 2>&1 | tee /tmp/backup_test.log
+          sh supabase/tests/restore_roles_test.sh 2>&1 | tee -a /tmp/backup_test.log
       - name: Report (annotations)
         if: always()
         run: sh .github/report.sh "staging-files-pg17" /tmp/pp17.log /tmp/p0117.log /tmp/d0817.log /tmp/v317.log /tmp/backup_test.log /tmp/prodfp17.log /tmp/prod017.log /tmp/prodfiles17.log /tmp/prodfiles17_diff.log
