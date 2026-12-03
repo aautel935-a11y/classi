@@ -13,7 +13,7 @@ P="psql -X -h $SOCK -p $PORT -U postgres -q -v ON_ERROR_STOP=1"
 TGT=ct_rr_tgt; R1=ct_rr_platform_role; R2=ct_rr_platform_member
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 pass=0; fail=0; ok() { echo "PASS: $1"; pass=$((pass + 1)); }; ko() { echo "FAIL: $1"; fail=$((fail + 1)); }
-cleanup() { $P -c "drop database if exists $TGT" >/dev/null; for r in $R1 $R2; do $P -c "drop role if exists $r" >/dev/null 2>&1; done; }
+cleanup() { $P -c "drop database if exists $TGT" >/dev/null; $P -c "revoke set on parameter log_min_messages from $R1" >/dev/null 2>&1; for r in $R1 $R2; do $P -c "drop role if exists $r" >/dev/null 2>&1; done; }
 fresh() { cleanup; $P -c "create database $TGT" >/dev/null
   $P -d $TGT -c "create schema auth; create table auth.users (id uuid primary key, phone text)" >/dev/null; }
 mkbackup() { # $1 folder, $2 roles.sql content
@@ -67,6 +67,34 @@ $P -c "alter role postgres reset statement_timeout" >/dev/null
 fresh
 mkbackup "$W/b3" "ALTER ROLE \"$R1\" SET \"no_such_setting_xyz\" TO 'x'; GRANT nonsense;"
 if TARGET_URL="$(url $TGT)" sh "$RC" "$W/b3" > "$W/log" 2>&1; then ko "a broken roles.sql passed"; else ok "a broken roles.sql still fails the restore"; fi
+
+# 4. the exact roles.sql of classi-staging on 03/12 (Supabase CLI 2.120.0): a parameter grant to a platform role the
+#    target lacks (supabase_realtime_admin with Realtime off) is skipped like the CLI's other grants to its roles
+fresh; $P -c "drop role if exists supabase_ct_realtime" >/dev/null 2>&1
+mkbackup "$W/b4" "
+SET default_transaction_read_only = off;
+
+SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+
+ALTER ROLE \"postgres\" SET \"statement_timeout\" TO '3s';
+
+GRANT SET ON PARAMETER \"log_min_messages\" TO \"supabase_ct_realtime\";
+
+RESET ALL;"
+if TARGET_URL="$(url $TGT)" sh "$RC" "$W/b4" > "$W/log" 2>&1 && grep -q '^PASS: 2 tables' "$W/log"; then ok "a parameter grant to a platform role the target lacks: skipped, restore PASS"; else ko "parameter grant: $(cat "$W/log")"; fi
+grep -q 'parameter grants to the platform.s own roles skipped .*: 1$' "$W/log" && ok "the skip is reported" || ko "skip not reported"
+[ "$($P -At -c "select count(*) from pg_roles where rolname = 'supabase_ct_realtime'")" = 0 ] && ok "no platform role is invented for it" || ko "a platform role was created"
+grep -q 'created NOLOGIN' "$W/log" && ko "the parameter name was taken for a role" || ok "the parameter name is not taken for a role"
+$P -c "alter role postgres reset statement_timeout" >/dev/null
+
+# 5. a parameter grant to an ordinary role the target lacks: the role is created, the grant applies
+fresh
+mkbackup "$W/b5" "GRANT SET ON PARAMETER \"log_min_messages\" TO \"$R1\";
+RESET ALL;"
+if TARGET_URL="$(url $TGT)" sh "$RC" "$W/b5" > "$W/log" 2>&1 && grep -q '^PASS: 2 tables' "$W/log" && grep "created NOLOGIN first:" "$W/log" | grep -q "$R1" && ! grep "created NOLOGIN first:" "$W/log" | grep -q log_min_messages; then
+  ok "a parameter grant to an ordinary missing role: role created (not the parameter), restore PASS"; else ko "ordinary parameter grant: $(cat "$W/log")"; fi
+$P -c "revoke set on parameter log_min_messages from $R1" >/dev/null 2>&1 || true
 
 cleanup
 echo "restore roles: $pass passed, $fail failed"
